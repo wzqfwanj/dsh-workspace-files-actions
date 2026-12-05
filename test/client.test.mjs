@@ -85,6 +85,71 @@ function findElement(node, predicate) {
 /** Minimal HTMLElement stand-in for the browser global the dialogs reference. */
 class FakeHTMLElement {}
 
+/** Minimal Element stand-in plus a tiny selector matcher for the blank-area probe. */
+class FakeElement {
+  constructor(tag, attrs = {}, parent = null) {
+    this.tag = tag
+    this.attrs = attrs
+    this.parent = parent
+    this.children = []
+  }
+
+  append(child) {
+    child.parent = this
+    this.children.push(child)
+    return child
+  }
+
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null
+  }
+
+  closest(selector) {
+    const selectors = selector.split(',').map(part => part.trim()).filter(Boolean)
+    for (let node = this; node; node = node.parent) {
+      if (selectors.some(part => matchesSelector(node, part))) return node
+    }
+    return null
+  }
+}
+
+/** Match the handful of simple selectors the blank-area probe uses. */
+function matchesSelector(node, selector) {
+  if (selector.startsWith('[')) {
+    const match = /^\[([^\]="]+)(?:="([^"]*)")?\]$/.exec(selector)
+    if (!match) return false
+    const [, name, value] = match
+    if (!Object.prototype.hasOwnProperty.call(node.attrs, name)) return false
+    return value === undefined || String(node.attrs[name]) === value
+  }
+  return node.tag === selector
+}
+
+/** Build the shipped panel's DOM shape: navigator > body > list of rows. */
+function blankTree(root = CWD) {
+  const navigator = new FakeElement('aside', { 'data-files-navigator': 'pane-1', 'data-files-root': root })
+  const body = navigator.append(new FakeElement('div', { 'data-files-body': '' }))
+  const level = body.append(new FakeElement('ul'))
+  return { navigator, body, level }
+}
+
+/** Dispatch one captured contextmenu event. */
+function dispatchContextMenu(harness, target, point = { x: 12, y: 34 }) {
+  const listeners = harness.state.documentListeners.contextmenu ?? []
+  assert.ok(listeners.length > 0, 'a blank-area contextmenu listener is installed')
+  const event = {
+    target,
+    clientX: point.x,
+    clientY: point.y,
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() { this.defaultPrevented = true },
+    stopPropagation() { this.stopped = true },
+  }
+  for (const listener of listeners) listener(event)
+  return event
+}
+
 /** Build the service fakes, evaluate the bundle, and apply it. */
 function loadPlugin() {
   let moduleId
@@ -107,8 +172,23 @@ function loadPlugin() {
     slotInjects: [],
     notifications: [],
     fetches: [],
+    opened: [],
+    documentListeners: {},
     liveCwd: undefined,
     response: { ok: true, status: 200, json: async () => ({ ok: true }) },
+  }
+  const documentFake = {
+    activeElement: null,
+    addEventListener(type, listener) {
+      if (!state.documentListeners[type]) state.documentListeners[type] = []
+      state.documentListeners[type].push(listener)
+    },
+    removeEventListener(type, listener) {
+      const list = state.documentListeners[type]
+      if (!list) return
+      const at = list.indexOf(listener)
+      if (at !== -1) list.splice(at, 1)
+    },
   }
   const fetchFake = async (url, init) => {
     state.fetches.push({ url, init })
@@ -119,14 +199,17 @@ function loadPlugin() {
   // Evaluate the bundle as the page would: it registers its factory, then the
   // boot shell calls that factory with the platform module table.
   // eslint-disable-next-line no-new-func
-  new Function('window', 'navigator', 'document', 'fetch', 'setTimeout', 'clearTimeout', 'HTMLElement', CLIENT_SOURCE)(
+  new Function(
+    'window', 'navigator', 'document', 'fetch', 'setTimeout', 'clearTimeout', 'HTMLElement', 'Element', CLIENT_SOURCE,
+  )(
     windowFake,
     navigatorFake,
-    { activeElement: null },
+    documentFake,
     fetchFake,
     setTimeout,
     clearTimeout,
     FakeHTMLElement,
+    FakeElement,
   )
   assert.equal(moduleId, 'dsh-workspace-files-actions', 'the bundle registers under the package name')
   const plugin = factory(name => {
@@ -180,6 +263,9 @@ function loadPlugin() {
     },
     notify(text, success) {
       state.notifications.push({ text, success })
+    },
+    open(target, point) {
+      state.opened.push({ target, point })
     },
   }
   const sessionsService = {
@@ -259,6 +345,7 @@ test('registers its locale, menus, icons, and the dialog host', () => {
   assert.equal(overlay.options.id, 'workspace-files-actions.dialog')
   assert.deepEqual(state.menus.map(menu => menu.target).sort(), ['directory', 'file'])
   assert.deepEqual(state.menus.map(menu => menu.order), [300, 300])
+  assert.equal((state.documentListeners.contextmenu ?? []).length, 1)
 })
 
 test('the file menu stays on pane-bound tree rows inside the workspace', () => {
@@ -443,4 +530,51 @@ test('an unreachable Host surfaces as a network failure', async () => {
     assert.equal(error.code, 'network')
     return true
   })
+})
+
+test('right-click on the blank area below the rows opens the root folder menu', () => {
+  const harness = loadPlugin()
+  const { level } = blankTree()
+  const event = dispatchContextMenu(harness, level)
+  assert.equal(event.defaultPrevented, true)
+  assert.equal(event.stopped, true)
+  assert.equal(harness.state.opened.length, 1)
+  assert.deepEqual(harness.state.opened[0], {
+    target: { kind: 'directory', value: { sessionId: 'session-1', path: CWD } },
+    point: { x: 12, y: 34 },
+  })
+})
+
+test('blank space inside an expanded folder opens that folder’s menu', () => {
+  const harness = loadPlugin()
+  const { level } = blankTree()
+  const docs = level.append(new FakeElement('li', { 'data-files-entry': 'directory', 'data-files-path': CWD + '\\docs' }))
+  const children = docs.append(new FakeElement('ul'))
+  const emptyNote = children.append(new FakeElement('li', { 'data-files-row': 'empty' }))
+  const event = dispatchContextMenu(harness, emptyNote)
+  assert.equal(event.defaultPrevented, true)
+  assert.equal(harness.state.opened.length, 1)
+  assert.deepEqual(harness.state.opened[0].target, {
+    kind: 'directory',
+    value: { sessionId: 'session-1', path: CWD + '\\docs' },
+  })
+})
+
+test('row buttons and unrelated elements keep their own behavior', () => {
+  const harness = loadPlugin()
+  const { level } = blankTree()
+  const rowButton = level.append(new FakeElement('button'))
+  const rowEvent = dispatchContextMenu(harness, rowButton)
+  assert.equal(rowEvent.defaultPrevented, false)
+  const outsideEvent = dispatchContextMenu(harness, new FakeElement('div'))
+  assert.equal(outsideEvent.defaultPrevented, false)
+  assert.equal(harness.state.opened.length, 0)
+})
+
+test('a blank area whose workspace root matches no Session opens nothing', () => {
+  const harness = loadPlugin()
+  const { level } = blankTree('D:\\other-workspace')
+  const event = dispatchContextMenu(harness, level)
+  assert.equal(event.defaultPrevented, false)
+  assert.equal(harness.state.opened.length, 0)
 })

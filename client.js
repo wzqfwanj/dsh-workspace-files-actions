@@ -388,6 +388,40 @@ window.__ModuleLoader__.load({
       return undefined;
     }
 
+    /**
+     * Find the Session whose workspace directory is one known absolute path.
+     * Used by the blank-area menu: the shipped tree exposes the panel's root in
+     * its DOM but not the Session id, so the Client Session list supplies it.
+     * When several Sessions share one directory (forks), any of them names the
+     * same workspace root, so the operation target stays the same.
+     * @param {object | undefined} sessions - the Client `sessions` service.
+     * @param {string} directory - the absolute workspace directory.
+     * @returns {string | undefined} the matching Session id.
+     */
+    function sessionForDirectory(sessions, directory) {
+      if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return undefined;
+      let state;
+      try {
+        state = sessions.list.getSnapshot();
+      } catch (_error) {
+        return undefined;
+      }
+      const byId = state && typeof state === 'object' ? state.byId : undefined;
+      if (!byId || typeof byId !== 'object') return undefined;
+      const fold = value => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const expected = fold(directory);
+      for (const [id, row] of Object.entries(byId)) {
+        if (!row || typeof row !== 'object') continue;
+        const values = row.projectionValues;
+        const projected = values && typeof values === 'object' && typeof values.workingDirectory === 'string'
+          ? values.workingDirectory
+          : undefined;
+        const cwd = projected ?? (typeof row.cwd === 'string' ? row.cwd : undefined);
+        if (typeof cwd === 'string' && fold(cwd) === expected) return id;
+      }
+      return undefined;
+    }
+
     /** Compare spelling-insensitive path forms, folding case only on a Windows browser. */
     function normalizedPath(path) {
       const unified = String(path).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -444,6 +478,34 @@ window.__ModuleLoader__.load({
         return relative === '' ? '.' : relative;
       }
       return target === '' ? '/' : target;
+    }
+
+    /**
+     * Resolve the directory a right-click on an empty part of the shipped file
+     * tree should act on. The shipped tree binds the shared context menu only on
+     * row buttons, so this map the panel's own stable data attributes back to the
+     * nearest directory: a blank area below the rows acts on the workspace root,
+     * and blank space inside an expanded folder (including its "empty" line) acts
+     * on that folder.
+     * @param {unknown} target - the event target.
+     * @returns {{ root: string, directoryPath: string } | undefined} the panel root and the directory to act on.
+     */
+    function blankDirectoryOf(target) {
+      if (!target || typeof target !== 'object' || typeof target.closest !== 'function') return undefined;
+      const body = target.closest('[data-files-body]');
+      if (!body) return undefined;
+      // Controls inside the tree keep their own behavior (row buttons have real triggers).
+      if (target.closest('button, a, input, select, textarea, [role="button"]')) return undefined;
+      const navigator = typeof body.closest === 'function' ? body.closest('[data-files-navigator]') : undefined;
+      const root = navigator && typeof navigator.getAttribute === 'function'
+        ? navigator.getAttribute('data-files-root')
+        : undefined;
+      if (typeof root !== 'string' || root === '') return undefined;
+      const entry = target.closest('[data-files-entry]');
+      if (!entry) return { root, directoryPath: root };
+      if (entry.getAttribute('data-files-entry') !== 'directory') return undefined;
+      const path = typeof entry.getAttribute === 'function' ? entry.getAttribute('data-files-path') : undefined;
+      return { root, directoryPath: typeof path === 'string' && path !== '' ? path : root };
     }
 
     /**
@@ -1037,6 +1099,35 @@ window.__ModuleLoader__.load({
           order: 300,
           resolve: target => directoryActions(target),
         }), 'workspace files actions: directory menu');
+
+        /**
+         * Right-click on the file tree's blank space opens the same directory
+         * menu the row buttons get: the workspace root below the rows, or the
+         * enclosing folder for blank space inside an expanded folder. The
+         * shipped tree exposes this state through its `data-files-*` attributes
+         * because it binds the shared context menu only on row buttons.
+         */
+        const openBlankAreaMenu = event => {
+          try {
+            if (typeof Element === 'undefined' || !(event.target instanceof Element)) return;
+            const blank = blankDirectoryOf(event.target);
+            if (!blank) return;
+            const sessionId = sessionForDirectory(serviceOf(ctx, 'sessions'), blank.root);
+            if (sessionId === undefined) return;
+            event.preventDefault();
+            event.stopPropagation();
+            menus.open(
+              { kind: 'directory', value: { sessionId, path: blank.directoryPath } },
+              { x: event.clientX, y: event.clientY },
+            );
+          } catch (_error) {
+            /* an unfamiliar DOM shape leaves the event to the app */
+          }
+        };
+        ctx.effect(() => {
+          document.addEventListener('contextmenu', openBlankAreaMenu, true);
+          return () => document.removeEventListener('contextmenu', openBlankAreaMenu, true);
+        }, 'workspace files actions: blank-area menu');
 
         ctx.slots.inject('contextMenu.icon', function* () {
           yield ctx.slots.register({ name: 'contextMenu.icon', key: ICON_NEW }, IconNew);
