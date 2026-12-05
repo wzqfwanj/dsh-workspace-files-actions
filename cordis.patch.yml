@@ -1,0 +1,3 @@
+- insert:
+    - id: workspace-files-actions
+      name: 'dsh-workspace-files-actions'

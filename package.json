@@ -1,0 +1,59 @@
+{
+  "name": "dsh-workspace-files-actions",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Right-click new file, new folder, and delete actions for the Workspace Files panel of DeepSeek Harness.",
+  "license": "MIT",
+  "author": "wzqfwanj",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wzqfwanj/dsh-workspace-files-actions.git"
+  },
+  "homepage": "https://github.com/wzqfwanj/dsh-workspace-files-actions#readme",
+  "bugs": {
+    "url": "https://github.com/wzqfwanj/dsh-workspace-files-actions/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "files",
+    "context-menu"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.2.3-alpha.2"
+  },
+  "scripts": {
+    "test": "node --test test/host.test.mjs test/client.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu"
+      ]
+    }
+  }
+}

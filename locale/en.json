@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace files actions",
+    "description": "Adds New file, New folder, and Delete to the right-click menu of the Workspace Files panel (Ctrl+P). New entries ask for a name; deleting asks for confirmation and is permanent — files are not moved to the OS recycle bin, and deleting a folder removes everything inside it. Actions run on the Host inside the current Session workspace and are limited to the Host owner."
+  }
+}
